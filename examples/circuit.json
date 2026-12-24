@@ -1,0 +1,76 @@
+{
+  "width": 1920,
+  "height": 1080,
+  "fps": 30,
+  "duration": 5.0,
+  "theme": "forensic-hud",
+  "background": "sample:circuit",
+  "callouts": [
+    {
+      "type": "box",
+      "title": "U1 \u00b7 PX-7420 SoC",
+      "rect": [
+        0.35,
+        0.28,
+        0.28,
+        0.44
+      ],
+      "style": "brackets",
+      "start": 0.1
+    },
+    {
+      "type": "leader",
+      "label": [
+        0.2,
+        0.86
+      ],
+      "title": "C12 bulk capacitor",
+      "detail": "Smooths the 3V3 rail",
+      "anchor": [
+        0.285,
+        0.6
+      ],
+      "start": 0.6
+    },
+    {
+      "type": "loupe",
+      "target": [
+        0.51,
+        0.145
+      ],
+      "shape": "rect",
+      "zoom": 2.0,
+      "radius": 0.045,
+      "caption": "25.000 MHz",
+      "loupe": [
+        0.895,
+        0.84
+      ],
+      "start": 1.1
+    },
+    {
+      "type": "ring",
+      "target": [
+        0.905,
+        0.36
+      ],
+      "style": "reticle",
+      "radius": 0.075,
+      "start": 2.0
+    },
+    {
+      "type": "leader",
+      "label": [
+        0.66,
+        0.4
+      ],
+      "title": "C7",
+      "detail": "Decoupling",
+      "anchor": [
+        0.905,
+        0.36
+      ],
+      "start": 2.3
+    }
+  ]
+}

@@ -1,0 +1,74 @@
+{
+  "width": 1920,
+  "height": 1080,
+  "fps": 30,
+  "duration": 5.0,
+  "theme": "editorial-vox",
+  "background": "sample:watch",
+  "callouts": [
+    {
+      "type": "leader",
+      "title": "Third wheel",
+      "label": [
+        0.25,
+        0.19
+      ],
+      "anchor": [
+        0.405,
+        0.4
+      ],
+      "detail": "Steps the speed down toward the escapement",
+      "start": 0.2
+    },
+    {
+      "type": "leader",
+      "title": "Blued screw",
+      "style": "straight",
+      "label": [
+        0.2,
+        0.66
+      ],
+      "anchor": [
+        0.392,
+        0.372
+      ],
+      "detail": "Heat-tempered steel",
+      "start": 0.7
+    },
+    {
+      "type": "loupe",
+      "caption": "2.6x detail",
+      "target": [
+        0.557,
+        0.437
+      ],
+      "zoom": 2.6,
+      "radius": 0.055,
+      "loupe": [
+        0.84,
+        0.66
+      ],
+      "start": 1.4
+    },
+    {
+      "type": "box",
+      "title": "Balance & hairspring",
+      "rect": [
+        0.405,
+        0.665,
+        0.19,
+        0.29
+      ],
+      "start": 2.0
+    },
+    {
+      "type": "ring",
+      "radius": 0.05,
+      "target": [
+        0.5,
+        0.52
+      ],
+      "start": 2.5
+    }
+  ]
+}

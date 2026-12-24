@@ -1,0 +1,72 @@
+{
+  "width": 1920,
+  "height": 1080,
+  "fps": 30,
+  "duration": 5.0,
+  "theme": "minimal-white",
+  "background": "sample:street",
+  "callouts": [
+    {
+      "type": "redact",
+      "mode": "pixelate",
+      "rect": [
+        0.178,
+        0.47,
+        0.045,
+        0.068
+      ],
+      "start": 0.3
+    },
+    {
+      "type": "redact",
+      "mode": "bar",
+      "rect": [
+        0.556,
+        0.891,
+        0.051,
+        0.022
+      ],
+      "start": 0.8
+    },
+    {
+      "type": "box",
+      "label_position": "top",
+      "style": "brackets",
+      "rect": [
+        0.545,
+        0.79,
+        0.315,
+        0.18
+      ],
+      "title": "Vehicle of interest",
+      "start": 1.2
+    },
+    {
+      "type": "leader",
+      "title": "Person A",
+      "detail": "Face obscured for privacy",
+      "anchor": [
+        0.2,
+        0.62
+      ],
+      "label": [
+        0.3,
+        0.3
+      ],
+      "start": 1.6
+    },
+    {
+      "type": "arrow",
+      "to": [
+        0.53,
+        0.82
+      ],
+      "curve": -0.25,
+      "from": [
+        0.4,
+        0.7
+      ],
+      "start": 2.2
+    }
+  ]
+}
