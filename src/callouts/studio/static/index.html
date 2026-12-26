@@ -51,6 +51,23 @@
   .hint { color: var(--muted); font-size: 12px; }
   .coords { position: absolute; left: 10px; bottom: 10px; background: rgba(0,0,0,.65); padding: 3px 8px; border-radius: 6px;
     font: 12px/1.4 Menlo, Consolas, monospace; color: #fff; pointer-events: none; }
+
+@media (max-width: 960px) {
+  html, body { height: auto; }
+  header, .editor-head, .actions, .transport { flex-wrap: wrap; gap: 8px; }
+  header .spacer { display: none; }
+  main { grid-template-columns: minmax(0, 1fr); height: auto; }
+  .canvas-wrap { flex: none; min-height: 180px; }
+  .stage, header, .controls, .editor, .actions { padding: 12px; }
+  aside, label, input, select, textarea { min-width: 0; }
+  textarea { min-height: 18rem; resize: vertical; }
+  .status { overflow-wrap: anywhere; }
+}
+@media (max-width: 480px) {
+  .controls { grid-template-columns: minmax(0, 1fr); }
+  .transport input[type=range] { order: 1; flex: 1 0 100%; }
+  .time { margin-left: auto; }
+}
 </style>
 </head>
 <body>
@@ -67,7 +84,7 @@
     </div>
     <div class="transport">
       <button id="play" class="small">▶ Play</button>
-      <input type="range" id="scrub" min="0" max="5" step="0.01" value="3.75">
+      <input type="range" id="scrub" aria-label="Playback position" min="0" max="5" step="0.01" value="3.75">
       <span class="time" id="timeLabel">3.75 s</span>
     </div>
   </section>
@@ -86,11 +103,11 @@
         <button class="small" id="format">Format</button>
         <button class="small" id="downloadJson">Save JSON</button>
       </div>
-      <textarea id="json" spellcheck="false"></textarea>
+      <textarea id="json" aria-label="Callouts JSON" spellcheck="false"></textarea>
       <div class="status" id="status">Ready</div>
     </div>
     <div class="actions">
-      <select id="format_out">
+      <select id="format_out" aria-label="Export format">
         <option value="png">PNG</option>
         <option value="gif">GIF</option>
         <option value="webm">WebM (alpha)</option>
