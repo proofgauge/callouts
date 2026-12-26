@@ -10,6 +10,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
+from callouts._output import staged_output
 from callouts.project import Project, ProjectError
 from callouts.render import iter_frame_times, render_frame, render_overlay, resolve_background
 from callouts.video import VideoError, is_video, iter_video_frames
@@ -111,35 +112,35 @@ def export_png(
     supersample: int = 2,
     theme: str | None = None,
 ) -> Path:
-    out = Path(output)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    t = project.duration * 0.75 if time is None else time
-    out_size = size or (project.width, project.height)
-    bg_source = background if background is not None else project.background
-    if is_video(bg_source) and not transparent:
-        index = max(1, int(t * project.fps) + 1)
-        bg = list(iter_video_frames(str(bg_source), out_size, project.fps, index))[-1]
-        base, overlay = render_overlay(project, t, out_size, bg, supersample, theme)
-        base.alpha_composite(overlay)
-        frame = base
-    elif transparent:
-        effect_ref = background if background not in (None, "transparent", "none") else project.background
-        effect_bg = None
-        if effect_ref not in (None, "transparent", "none"):
-            if is_video(effect_ref):
-                index = max(1, int(t * project.fps) + 1)
-                effect_bg = list(iter_video_frames(str(effect_ref), out_size, project.fps, index))[-1]
+    final = Path(output)
+    with staged_output(final) as out:
+        t = project.duration * 0.75 if time is None else time
+        out_size = size or (project.width, project.height)
+        bg_source = background if background is not None else project.background
+        if is_video(bg_source) and not transparent:
+            index = max(1, int(t * project.fps) + 1)
+            bg = list(iter_video_frames(str(bg_source), out_size, project.fps, index))[-1]
+            base, overlay = render_overlay(project, t, out_size, bg, supersample, theme)
+            base.alpha_composite(overlay)
+            frame = base
+        elif transparent:
+            effect_ref = background if background not in (None, "transparent", "none") else project.background
+            effect_bg = None
+            if effect_ref not in (None, "transparent", "none"):
+                if is_video(effect_ref):
+                    index = max(1, int(t * project.fps) + 1)
+                    effect_bg = list(iter_video_frames(str(effect_ref), out_size, project.fps, index))[-1]
+                else:
+                    effect_bg = resolve_background(project, out_size, effect_ref)
+            if effect_bg is None:
+                frame = render_frame(project, t, out_size, "transparent", True, supersample, theme)
             else:
-                effect_bg = resolve_background(project, out_size, effect_ref)
-        if effect_bg is None:
-            frame = render_frame(project, t, out_size, "transparent", True, supersample, theme)
+                base, overlay = render_overlay(project, t, out_size, effect_bg, supersample, theme)
+                frame = _bake(project, base, overlay, effect_bg)
         else:
-            base, overlay = render_overlay(project, t, out_size, effect_bg, supersample, theme)
-            frame = _bake(project, base, overlay, effect_bg)
-    else:
-        frame = render_frame(project, t, out_size, background, transparent, supersample, theme)
-    frame.save(out, format="PNG")
-    return out
+            frame = render_frame(project, t, out_size, background, transparent, supersample, theme)
+        frame.save(out, format="PNG")
+        return final
 
 
 def _write_frames(frames: Iterator[Image.Image], directory: Path) -> int:
@@ -163,117 +164,117 @@ def export_animation(
     progress: Callable[[int, int], None] | None = None,
 ) -> Path:
     ffmpeg = require_ffmpeg()
-    out = Path(output)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out_size = size or (project.width, project.height)
-    rate = fps or project.fps
-    if fmt == "webm":
-        transparent = True
-    with tempfile.TemporaryDirectory(prefix="callouts-") as tmp:
-        root = Path(tmp)
-        total = len(iter_frame_times(project, rate))
+    final = Path(output)
+    with staged_output(final) as out:
+        out_size = size or (project.width, project.height)
+        rate = fps or project.fps
+        if fmt == "webm":
+            transparent = True
+        with tempfile.TemporaryDirectory(prefix="callouts-") as tmp:
+            root = Path(tmp)
+            total = len(iter_frame_times(project, rate))
 
-        def gen() -> Iterator[Image.Image]:
-            for i, frame in enumerate(
-                iter_composited_frames(project, out_size, background, transparent, supersample, theme, rate)
-            ):
-                if progress:
-                    progress(i + 1, total)
-                yield frame
+            def gen() -> Iterator[Image.Image]:
+                for i, frame in enumerate(
+                    iter_composited_frames(project, out_size, background, transparent, supersample, theme, rate)
+                ):
+                    if progress:
+                        progress(i + 1, total)
+                    yield frame
 
-        _write_frames(gen(), root)
-        pattern = str(root / "frame_%05d.png")
-        if fmt == "gif":
-            palette = str(root / "palette.png")
-            _run(
-                [
-                    ffmpeg,
-                    "-y",
-                    "-v",
-                    "error",
-                    "-framerate",
-                    str(rate),
-                    "-i",
-                    pattern,
-                    "-vf",
-                    "palettegen=stats_mode=diff",
-                    palette,
-                ]
-            )
-            _run(
-                [
-                    ffmpeg,
-                    "-y",
-                    "-v",
-                    "error",
-                    "-framerate",
-                    str(rate),
-                    "-i",
-                    pattern,
-                    "-i",
-                    palette,
-                    "-lavfi",
-                    "paletteuse=dither=sierra2_4a:diff_mode=rectangle",
-                    "-loop",
-                    "0",
-                    str(out),
-                ]
-            )
-        elif fmt == "webm":
-            _run(
-                [
-                    ffmpeg,
-                    "-y",
-                    "-v",
-                    "error",
-                    "-framerate",
-                    str(rate),
-                    "-i",
-                    pattern,
-                    "-c:v",
-                    "libvpx-vp9",
-                    "-pix_fmt",
-                    "yuva420p",
-                    "-b:v",
-                    "0",
-                    "-crf",
-                    "24",
-                    "-auto-alt-ref",
-                    "0",
-                    "-metadata:s:v:0",
-                    "alpha_mode=1",
-                    str(out),
-                ]
-            )
-        elif fmt == "mp4":
-            _run(
-                [
-                    ffmpeg,
-                    "-y",
-                    "-v",
-                    "error",
-                    "-framerate",
-                    str(rate),
-                    "-i",
-                    pattern,
-                    "-vf",
-                    "pad=ceil(iw/2)*2:ceil(ih/2)*2",
-                    "-c:v",
-                    "libx264",
-                    "-pix_fmt",
-                    "yuv420p",
-                    "-crf",
-                    "17",
-                    "-preset",
-                    "medium",
-                    "-movflags",
-                    "+faststart",
-                    str(out),
-                ]
-            )
-        else:
-            raise ExportError(f"Unsupported animation format {fmt!r}")
-    return out
+            _write_frames(gen(), root)
+            pattern = str(root / "frame_%05d.png")
+            if fmt == "gif":
+                palette = str(root / "palette.png")
+                _run(
+                    [
+                        ffmpeg,
+                        "-y",
+                        "-v",
+                        "error",
+                        "-framerate",
+                        str(rate),
+                        "-i",
+                        pattern,
+                        "-vf",
+                        "palettegen=stats_mode=diff",
+                        palette,
+                    ]
+                )
+                _run(
+                    [
+                        ffmpeg,
+                        "-y",
+                        "-v",
+                        "error",
+                        "-framerate",
+                        str(rate),
+                        "-i",
+                        pattern,
+                        "-i",
+                        palette,
+                        "-lavfi",
+                        "paletteuse=dither=sierra2_4a:diff_mode=rectangle",
+                        "-loop",
+                        "0",
+                        str(out),
+                    ]
+                )
+            elif fmt == "webm":
+                _run(
+                    [
+                        ffmpeg,
+                        "-y",
+                        "-v",
+                        "error",
+                        "-framerate",
+                        str(rate),
+                        "-i",
+                        pattern,
+                        "-c:v",
+                        "libvpx-vp9",
+                        "-pix_fmt",
+                        "yuva420p",
+                        "-b:v",
+                        "0",
+                        "-crf",
+                        "24",
+                        "-auto-alt-ref",
+                        "0",
+                        "-metadata:s:v:0",
+                        "alpha_mode=1",
+                        str(out),
+                    ]
+                )
+            elif fmt == "mp4":
+                _run(
+                    [
+                        ffmpeg,
+                        "-y",
+                        "-v",
+                        "error",
+                        "-framerate",
+                        str(rate),
+                        "-i",
+                        pattern,
+                        "-vf",
+                        "pad=ceil(iw/2)*2:ceil(ih/2)*2",
+                        "-c:v",
+                        "libx264",
+                        "-pix_fmt",
+                        "yuv420p",
+                        "-crf",
+                        "17",
+                        "-preset",
+                        "medium",
+                        "-movflags",
+                        "+faststart",
+                        str(out),
+                    ]
+                )
+            else:
+                raise ExportError(f"Unsupported animation format {fmt!r}")
+        return final
 
 
 def export(

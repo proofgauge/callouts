@@ -96,3 +96,11 @@ python scripts/build_docs.py   # regenerate docs/proof-sheet.png and docs/demo.g
 ## License
 
 MIT © proofgauge
+
+## Replacing an existing export
+
+For annotation stills and animations, choose a regular file in a writable directory with enough room for a new copy. The exporter prepares the replacement beside the destination. It only replaces the previous file after a successful write and a nonempty result. Symlinks and directory destinations are rejected for these file outputs. A nonempty file can still contain invalid media.
+
+Sequence directories used to assemble an animation remain separate from the final file.
+
+Covered entry points include `export_png`, `export_animation`. Run `python -m pytest -q tests/test_output_commit.py` to exercise interrupted and successful writes.
