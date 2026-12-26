@@ -104,3 +104,10 @@ For annotation stills and animations, choose a regular file in a writable direct
 Sequence directories used to assemble an animation remain separate from the final file.
 
 Covered entry points include `export_png`, `export_animation`. Run `python -m pytest -q tests/test_output_commit.py` to exercise interrupted and successful writes.
+
+## Short and damaged backgrounds
+
+A normally decoded clip shorter than the overlay holds its last frame.
+Partial frames and FFmpeg decode errors now stop export so a damaged clip
+cannot silently become a freeze frame. The decoder reads only the requested
+number of frames. Closing an unfinished frame iterator stops its FFmpeg process.
