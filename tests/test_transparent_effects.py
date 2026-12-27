@@ -362,7 +362,8 @@ def test_non_aligned_webm_edges_stay_clear(tmp_path):
 
 
 @pytest.mark.parametrize("fmt", ["png", "webm"])
-def test_preserve_project_input_and_background_aliases(tmp_path, monkeypatch, fmt):
+@pytest.mark.parametrize("missing", [False, True])
+def test_preserve_project_input_and_background_aliases(tmp_path, monkeypatch, fmt, missing):
     folder = tmp_path / "source"
     folder.mkdir()
     monkeypatch.chdir(tmp_path)
@@ -379,10 +380,52 @@ def test_preserve_project_input_and_background_aliases(tmp_path, monkeypatch, fm
     alias.hardlink_to(bg)
     for protected in [src, bg, alias, other]:
         before = protected.read_bytes()
+        new = protected.parent / "new"
+        target = new / ".." / protected.name if missing else protected
         with pytest.raises(writer.ExportError, match="inputs"):
-            writer.export(project, protected, fmt=fmt, background=other)
+            writer.export(project, target, fmt=fmt, background=other)
         assert protected.read_bytes() == before
+        assert not new.exists()
     assert alias.samefile(bg)
+
+
+def test_cli_checks_real_parent_before_creating_directories(tmp_path):
+    source = tmp_path / "background.png"
+    Image.new("RGB", (8, 8), "blue").save(source)
+    before = source.read_bytes()
+    recipe_path = tmp_path / "recipe.json"
+    recipe_path.write_text(json.dumps({"background": source.name, "width": 8, "height": 8}))
+    args = ["render", str(recipe_path), "--background", "color:#112233", "-o"]
+    assert cli.main([*args, str(tmp_path / "new" / ".." / source.name)]) == 2
+    assert source.read_bytes() == before and not (tmp_path / "new").exists()
+    folder = tmp_path / "renders" / "sub"
+    folder.mkdir(parents=True)
+    link = tmp_path / "link"
+    try:
+        link.symlink_to(folder, target_is_directory=True)
+    except OSError:
+        pytest.skip("Directory symlinks not supported")
+    assert cli.main([*args, str(link / ".." / "new" / ".." / source.name)]) == 0
+    with Image.open(folder.parent / source.name) as frame:
+        assert frame.getpixel((0, 0)) == (17, 34, 51, 255)
+    assert source.read_bytes() == before
+
+
+def test_background_hard_link_created_during_render_is_protected(tmp_path, monkeypatch):
+    bg = tmp_path / "bg.png"
+    Image.new("RGB", (8, 8), "blue").save(bg)
+    project = project_from_dict({"background": str(bg)})
+    out = tmp_path / "out.png"
+
+    def render(*args):
+        out.hardlink_to(bg)
+        return Image.new("RGBA", (8, 8))
+
+    monkeypatch.setattr(writer, "render_frame", render)
+    with pytest.raises(writer.ExportError, match="inputs"):
+        writer.export_png(project, out)
+    assert out.samefile(bg)
+    assert not list(tmp_path.glob(".callouts-*"))
 
 
 def test_uploads_expire_with_their_own_studio():

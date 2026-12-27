@@ -126,6 +126,9 @@ For annotation stills and animations, choose a regular file in a writable direct
 Use separate paths for the recipe, reference and output. The CLI and
 exports from a project opened with `load_project` reject a destination that
 points to the loaded recipe or a background file, including hard links.
+For example, `new/../background.png` cannot replace the input
+`background.png` even if `new` is missing. The exporter follows directory
+symlinks and checks the destination again before replacement.
 A relative reference in the recipe is looked up beside that file first.
 An explicit command-line override is looked up in the current directory
 first. Photos are oriented before fitting. Camera metadata is omitted

@@ -12,7 +12,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from callouts._output import staged_output
+from callouts._output import check_destination, staged_output
 from callouts.project import Project, ProjectError
 from callouts.render import _compose_frame, background_source, iter_frame_times, render_frame, resolve_background
 from callouts.video import VideoError, is_video, iter_video_frames
@@ -78,17 +78,24 @@ def _video_still(path: str | Path, size: tuple[int, int], fps: int, t: float) ->
     return last[0]
 
 
-def _check_output(project: Project, output: str | Path, background: str | Path | None) -> Path:
+def _check_output(
+    project: Project, output: str | Path, background: str | Path | None
+) -> tuple[Path, Callable[[Path], None]]:
     """Protect the loaded recipe and original and selected backgrounds, including aliases."""
     destination = Path(output)
-    if destination.is_file():
+
+    def protect(target: Path) -> None:
+        if not target.is_file():
+            return
         inputs = [project.source_path, background_source(project)]
         if background is not None:
             inputs.append(background_source(project, background))
         for source in inputs:
-            if isinstance(source, Path) and source.is_file() and destination.samefile(source):
+            if isinstance(source, Path) and source.is_file() and target.samefile(source):
                 raise ExportError(f"Choose an output different from the project and its inputs: {destination}")
-    return destination
+
+    check_destination(destination, protect)
+    return destination, protect
 
 
 def export_png(
@@ -101,8 +108,8 @@ def export_png(
     supersample: int = 2,
     theme: str | None = None,
 ) -> Path:
-    final = _check_output(project, output, background)
-    with staged_output(final) as out:
+    final, protect = _check_output(project, output, background)
+    with staged_output(final, protect) as out:
         t = project.duration * 0.75 if time is None else time
         if not math.isfinite(t) or t < 0:
             raise ProjectError("PNG time must be finite and nonnegative")
@@ -136,9 +143,9 @@ def export_animation(
     fps: int | None = None,
     progress: Callable[[int, int], None] | None = None,
 ) -> Path:
-    final = _check_output(project, output, background)
+    final, protect = _check_output(project, output, background)
     ffmpeg = require_ffmpeg()
-    with staged_output(final) as out:
+    with staged_output(final, protect) as out:
         out_size = size or (project.width, project.height)
         rate = fps or project.fps
         if fmt == "webm":
