@@ -254,7 +254,8 @@ def test_format_for():
 
 def test_export_png(tmp_path: Path):
     out = export(preset_project("map"), tmp_path / "o.png", size=SMALL, supersample=1)
-    assert Image.open(out).size == SMALL
+    with Image.open(out) as image:
+        assert image.size == SMALL
 
 
 def test_export_transparent_png_bakes_pixelation(tmp_path: Path):
@@ -270,8 +271,8 @@ def test_export_transparent_png_bakes_pixelation(tmp_path: Path):
 def test_export_gif(tmp_path: Path):
     p = replace(preset_project("watch"), duration=0.6, fps=5)
     out = export(p, tmp_path / "o.gif", size=(160, 90), supersample=1)
-    gif = Image.open(out)
-    assert getattr(gif, "n_frames", 1) >= 2
+    with Image.open(out) as gif:
+        assert getattr(gif, "n_frames", 1) >= 2
 
 
 @pytest.mark.skipif(not HAS_FFMPEG, reason="ffmpeg required")
@@ -367,7 +368,8 @@ def test_cli_init_validate_render(tmp_path: Path, capsys):
     assert cli.main(["render", str(pj), "-o", str(out), "--size", "320x180", "--supersample", "1"]) == 0
     assert out.exists()
     assert cli.main(["render", "watch", "-o", str(tmp_path / "t.png"), "--transparent", "--size", "160x90"]) == 0
-    assert Image.open(tmp_path / "t.png").getchannel("A").getextrema()[0] == 0
+    with Image.open(tmp_path / "t.png") as image:
+        assert image.getchannel("A").getextrema()[0] == 0
 
 
 def test_cli_errors(tmp_path: Path, capsys):
@@ -381,7 +383,8 @@ def test_cli_errors(tmp_path: Path, capsys):
 def test_cli_sample(tmp_path: Path):
     out = tmp_path / "s.png"
     assert cli.main(["sample", "street", "-o", str(out), "--size", "160x90"]) == 0
-    assert Image.open(out).size == (160, 90)
+    with Image.open(out) as image:
+        assert image.size == (160, 90)
 
 
 # ----------------------------------------------------------------- studio
@@ -426,6 +429,8 @@ def test_studio_preview_and_export(studio_url):
 def test_studio_rejects_invalid(studio_url):
     with pytest.raises(urllib.error.HTTPError) as exc:
         _post(studio_url + "/api/preview", {"project": {"callouts": [{"type": "nope"}]}})
-    assert exc.value.code == 400
-    with pytest.raises(urllib.error.HTTPError):
+    with exc.value as response:
+        assert response.code == 400
+    with pytest.raises(urllib.error.HTTPError) as failure:
         urllib.request.urlopen(studio_url + "/missing")
+    failure.value.close()

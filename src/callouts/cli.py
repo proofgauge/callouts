@@ -8,6 +8,7 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 
+from callouts._output import staged_output
 from callouts.export import FORMATS, ExportError, export
 from callouts.presets import list_project_presets, preset_project
 from callouts.project import Project, ProjectError, load_project, project_from_dict
@@ -91,7 +92,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.output,
                 fmt=args.format,
                 time=args.time,
-                background=args.background or ("transparent" if args.transparent else None),
+                background=args.background,
                 transparent=args.transparent,
                 supersample=args.supersample,
             )
@@ -112,12 +113,14 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "init":
             project = preset_project(args.preset)
             project_from_dict(project.to_dict())
-            Path(args.output).write_text(json.dumps(project.to_dict(), indent=2) + "\n", encoding="utf-8")
+            with staged_output(Path(args.output)) as out:
+                out.write_text(json.dumps(project.to_dict(), indent=2) + "\n", encoding="utf-8")
             print(args.output)
             return 0
         if args.command == "sample":
             w, h = args.size.lower().split("x")
-            generate_sample(args.name, int(w), int(h)).convert("RGB").save(args.output)
+            with staged_output(Path(args.output)) as out:
+                generate_sample(args.name, int(w), int(h)).convert("RGB").save(out)
             print(args.output)
             return 0
         if args.command == "studio":

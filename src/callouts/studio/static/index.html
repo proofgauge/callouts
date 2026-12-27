@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>callouts studio</title>
 <style>
+:root { color-scheme: dark; }
   :root {
     --bg: #0e1014; --panel: #161922; --panel2: #1d212c; --line: #2a2f3d;
     --text: #e8eaf0; --muted: #8b91a3; --accent: #f5c542; --accent2: #4fd1c5; --danger: #ff6b6b;
@@ -51,6 +52,23 @@
   .hint { color: var(--muted); font-size: 12px; }
   .coords { position: absolute; left: 10px; bottom: 10px; background: rgba(0,0,0,.65); padding: 3px 8px; border-radius: 6px;
     font: 12px/1.4 Menlo, Consolas, monospace; color: #fff; pointer-events: none; }
+
+@media (max-width: 960px) {
+  html, body { height: auto; }
+  header, .editor-head, .actions, .transport { flex-wrap: wrap; gap: 8px; }
+  header .spacer { display: none; }
+  main { grid-template-columns: minmax(0, 1fr); height: auto; }
+  .canvas-wrap { flex: none; min-height: 180px; }
+  .stage, header, .controls, .editor, .actions { padding: 12px; }
+  aside, label, input, select, textarea { min-width: 0; }
+  textarea { min-height: 18rem; resize: vertical; }
+  .status { overflow-wrap: anywhere; }
+}
+@media (max-width: 480px) {
+  .controls { grid-template-columns: minmax(0, 1fr); }
+  .transport input[type=range] { order: 1; flex: 1 0 100%; }
+  .time { margin-left: auto; }
+}
 </style>
 </head>
 <body>
@@ -67,7 +85,7 @@
     </div>
     <div class="transport">
       <button id="play" class="small">▶ Play</button>
-      <input type="range" id="scrub" min="0" max="5" step="0.01" value="3.75">
+      <input type="range" id="scrub" aria-label="Playback position" min="0" max="5" step="0.01" value="3.75">
       <span class="time" id="timeLabel">3.75 s</span>
     </div>
   </section>
@@ -86,11 +104,11 @@
         <button class="small" id="format">Format</button>
         <button class="small" id="downloadJson">Save JSON</button>
       </div>
-      <textarea id="json" spellcheck="false"></textarea>
-      <div class="status" id="status">Ready</div>
+      <textarea id="json" aria-label="Callouts JSON" spellcheck="false"></textarea>
+      <div class="status" id="status" role="status" aria-live="polite">Ready</div>
     </div>
     <div class="actions">
-      <select id="format_out">
+      <select id="format_out" aria-label="Export format">
         <option value="png">PNG</option>
         <option value="gif">GIF</option>
         <option value="webm">WebM (alpha)</option>
@@ -103,7 +121,8 @@
 </main>
 <script>
 const $ = (id) => document.getElementById(id);
-let state = { project: null, duration: 5 };
+const state = { preset: "", duration: 5, loading: false, exporting: false };
+let sourceId = 0, previewId = 0;
 let timer = null, playing = false, playHandle = null;
 
 function setStatus(msg, kind) {
@@ -127,21 +146,50 @@ function payload(extra) {
   }, extra || {});
 }
 
+function updateExport() {
+  $("export").disabled = state.loading || state.exporting;
+}
+
+function beginSource(message) {
+  clearTimeout(timer);
+  ++previewId;
+  state.loading = true;
+  updateExport();
+  setStatus(message);
+  return ++sourceId;
+}
+
+function finishSource(id) {
+  if (id !== sourceId) return false;
+  state.loading = false;
+  updateExport();
+  return true;
+}
+
 async function preview() {
+  if (state.loading) return;
+  const id = ++previewId;
   let body;
   try { body = payload({ width: 1100 }); } catch (e) { setStatus("JSON error: " + e.message, "err"); return; }
   try {
     const res = await fetch("/api/preview", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-    if (!res.ok) { const err = await res.json(); setStatus(err.error || "Preview failed", "err"); return; }
+    if (!res.ok) throw new Error((await res.json()).error || "Preview failed");
     const blob = await res.blob();
+    if (id !== previewId) return;
     const old = $("preview").src;
     $("preview").src = URL.createObjectURL(blob);
     if (old) URL.revokeObjectURL(old);
-    setStatus("Preview updated · " + body.project.callouts.length + " callout(s)", "ok");
-  } catch (e) { setStatus(String(e), "err"); }
+    if (!state.exporting) setStatus("Preview updated · " + (body.project.callouts?.length ?? 0) + " callout(s)", "ok");
+  } catch (e) {
+    if (id === previewId && !state.exporting) setStatus(String(e), "err");
+  }
 }
 
-function schedule() { clearTimeout(timer); timer = setTimeout(preview, 180); }
+function schedule() {
+  ++previewId;
+  clearTimeout(timer);
+  timer = setTimeout(preview, 180);
+}
 
 function syncTiming() {
   try {
@@ -155,8 +203,10 @@ function syncTiming() {
 function loadProject(p) {
   $("json").value = JSON.stringify(p, null, 2);
   $("theme").value = p.theme;
-  const bg = p.background || "";
-  if ([...$("background").options].some(o => o.value === bg)) $("background").value = bg;
+  // A preset starts with its own reference, even after an upload.
+  state.preset = $("preset").value;
+  $("background").value = "";
+  $("upload").value = "";
   $("scrub").value = (p.duration || 5) * 0.85;
   syncTiming();
   preview();
@@ -176,11 +226,26 @@ async function init() {
 }
 
 $("preset").onchange = async () => {
-  const p = await (await fetch("/api/preset/" + $("preset").value)).json();
-  loadProject(p);
+  const selected = $("preset").value;
+  const id = beginSource("Loading preset…");
+  try {
+    const res = await fetch("/api/preset/" + encodeURIComponent(selected));
+    const p = await res.json();
+    if (!res.ok) throw new Error(p.error || "Preset failed");
+    if (finishSource(id)) loadProject(p);
+  } catch (e) {
+    if (!finishSource(id)) return;
+    $("preset").value = state.preset;
+    setStatus(String(e), "err");
+  }
 };
 $("theme").onchange = schedule;
-$("background").onchange = schedule;
+$("background").onchange = () => {
+  finishSource(++sourceId);
+  $("preset").value = state.preset;
+  $("upload").value = "";
+  schedule();
+};
 $("transparent").onchange = schedule;
 $("json").oninput = () => { syncTiming(); schedule(); };
 $("scrub").oninput = () => { syncTiming(); schedule(); };
@@ -190,17 +255,27 @@ $("downloadJson").onclick = () => {
   a.href = URL.createObjectURL(new Blob([$("json").value], { type: "application/json" }));
   a.download = "callouts-project.json";
   a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
 };
 $("upload").onchange = async () => {
   const f = $("upload").files[0];
   if (!f) return;
-  const res = await fetch("/api/upload", { method: "POST", body: f });
-  const data = await res.json();
-  if (!res.ok) { setStatus(data.error, "err"); return; }
-  const opt = new Option("upload: " + f.name, data.background);
-  $("background").add(opt);
-  $("background").value = data.background;
-  preview();
+  $("preset").value = state.preset;
+  const id = beginSource("Loading background…");
+  try {
+    const res = await fetch("/api/upload", { method: "POST", body: f });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Upload failed");
+    if (!finishSource(id)) return;
+    const opt = new Option("upload: " + f.name, data.background);
+    $("background").add(opt);
+    $("background").value = data.background;
+    preview();
+  } catch (e) {
+    if (!finishSource(id)) return;
+    $("upload").value = "";
+    setStatus(String(e), "err");
+  }
 };
 $("play").onclick = () => {
   playing = !playing;
@@ -230,7 +305,8 @@ $("export").onclick = async () => {
   let body;
   try { body = payload({ format: fmt }); } catch (e) { setStatus("JSON error: " + e.message, "err"); return; }
   setStatus("Exporting " + fmt.toUpperCase() + "…");
-  $("export").disabled = true;
+  state.exporting = true;
+  updateExport();
   try {
     const res = await fetch("/api/export", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     if (!res.ok) { const err = await res.json(); setStatus(err.error || "Export failed", "err"); return; }
@@ -239,8 +315,14 @@ $("export").onclick = async () => {
     a.href = URL.createObjectURL(blob);
     a.download = "callouts." + fmt;
     a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
     setStatus("Exported callouts." + fmt, "ok");
-  } finally { $("export").disabled = false; }
+  } catch (e) {
+    setStatus(String(e), "err");
+  } finally {
+    state.exporting = false;
+    updateExport();
+  }
 };
 init();
 </script>

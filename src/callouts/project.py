@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -73,7 +74,7 @@ def _point(value: Any, name: str) -> tuple[float, float]:
         or not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in value)
     ):
         raise ProjectError(f"{name} must be [x, y] numbers")
-    return (float(value[0]), float(value[1]))
+    return (_number(value[0], name), _number(value[1], name))
 
 
 def _rect(value: Any, name: str) -> tuple[float, float, float, float]:
@@ -83,7 +84,7 @@ def _rect(value: Any, name: str) -> tuple[float, float, float, float]:
         or not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in value)
     ):
         raise ProjectError(f"{name} must be [x, y, width, height] numbers")
-    x, y, w, h = (float(v) for v in value)
+    x, y, w, h = (_number(v, name) for v in value)
     if w <= 0 or h <= 0:
         raise ProjectError(f"{name} width and height must be positive")
     return (x, y, w, h)
@@ -92,7 +93,13 @@ def _rect(value: Any, name: str) -> tuple[float, float, float, float]:
 def _number(value: Any, name: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ProjectError(f"{name} must be a number")
-    return float(value)
+    try:
+        result = float(value)
+    except OverflowError as exc:
+        raise ProjectError(f"{name} must be finite") from exc
+    if not math.isfinite(result):
+        raise ProjectError(f"{name} must be finite")
+    return result
 
 
 @dataclass
@@ -116,6 +123,10 @@ class Callout:
             out["id"] = self.id
         out.update(self.data)
         out["start"] = self.start
+        if self.intro != Callout.intro:
+            out["intro"] = self.intro
+        if self.outro != Callout.outro:
+            out["outro"] = self.outro
         if self.end is not None:
             out["end"] = self.end
         if self.theme:
@@ -137,6 +148,7 @@ class Project:
     units: str = "auto"
     callouts: list[Callout] = field(default_factory=list)
     base_dir: Path | None = None
+    source_path: Path | None = field(default=None, repr=False, compare=False)
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -217,8 +229,8 @@ def parse_callout(raw: Any, index: int, duration: float) -> Callout:
         raise ProjectError(f"{where}.start must be >= 0")
     if end_v is not None and end_v <= start:
         raise ProjectError(f"{where}.end must be greater than start")
-    intro = _number(raw.get("intro", 0.9), f"{where}.intro")
-    outro = _number(raw.get("outro", 0.35), f"{where}.outro")
+    intro = _number(raw.get("intro", Callout.intro), f"{where}.intro")
+    outro = _number(raw.get("outro", Callout.outro), f"{where}.outro")
     if intro < 0 or outro < 0:
         raise ProjectError(f"{where}.intro/outro must be >= 0")
     theme = raw.get("theme")
@@ -301,7 +313,9 @@ def load_project(path: str | Path) -> Project:
         raw = yaml.safe_load(text) if p.suffix.lower() in {".yaml", ".yml"} else json.loads(text)
     except (json.JSONDecodeError, yaml.YAMLError) as exc:
         raise ProjectError(f"Could not parse {p.name}: {exc}") from exc
-    return project_from_dict(raw or {}, base_dir=p.resolve().parent)
+    project = project_from_dict(raw or {}, base_dir=p.resolve().parent)
+    project.source_path = p.resolve()
+    return project
 
 
 def uses_pixels(project: Project) -> bool:

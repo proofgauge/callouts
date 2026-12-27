@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import math
 import shutil
 import subprocess
+import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -61,27 +63,43 @@ def iter_video_frames(path: str | Path, size: tuple[int, int], fps: float, count
     if not ffmpeg:
         raise VideoError("FFmpeg was not found on PATH")
     w, h = size
+    if w <= 0 or h <= 0 or not math.isfinite(fps) or fps <= 0 or count < 0:
+        raise ValueError("Invalid background dimensions, frame rate or count")
+    if not count:
+        return
     vf = f"fps={fps},scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}"
-    proc = subprocess.Popen(
-        [ffmpeg, "-v", "error", "-i", str(path), "-vf", vf, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
+    cmd = [
+        ffmpeg, "-v", "error", "-xerror", "-i", str(path), "-vf", vf,
+        "-frames:v", str(count), "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
+    ]
     frame_bytes = w * h * 3
     last: Image.Image | None = None
-    try:
+    with tempfile.TemporaryFile() as errors:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=errors)
         assert proc.stdout is not None
-        for _ in range(count):
-            buf = proc.stdout.read(frame_bytes)
-            if len(buf) < frame_bytes:
-                if last is None:
-                    raise VideoError(f"Could not decode any frame from {path}")
+        try:
+            decoded = 0
+            while decoded < count:
+                buf = proc.stdout.read(frame_bytes)
+                if not buf:
+                    break
+                if len(buf) != frame_bytes:
+                    raise VideoError(f"Incomplete background frame {decoded + 1} from {path}")
+                last = Image.frombytes("RGB", (w, h), buf).convert("RGBA")
+                decoded += 1
                 yield last.copy()
-                continue
-            last = Image.frombytes("RGB", (w, h), buf).convert("RGBA")
-            yield last.copy()
-    finally:
-        if proc.stdout:
+            if proc.wait():
+                errors.seek(max(0, errors.seek(0, 2) - 2048))
+                detail = errors.read().decode("utf-8", "replace")
+                raise VideoError(f"Could not decode background {path}: {detail}")
+            if last is None:
+                raise VideoError(f"Could not decode any frame from {path}")
+            # A clean early EOF is a short clip. Decoder errors must never
+            # turn into a plausible frozen background.
+            for _ in range(decoded, count):
+                yield last.copy()
+        finally:
+            if proc.poll() is None:
+                proc.kill()
             proc.stdout.close()
-        proc.kill()
-        proc.wait()
+            proc.wait()
