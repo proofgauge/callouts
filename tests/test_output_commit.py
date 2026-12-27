@@ -42,6 +42,7 @@ def test_image_save_error_keeps_approved_file(tmp_path, monkeypatch):
     from PIL import Image
 
     import callouts.export as writer
+    from callouts.project import Project
 
     out = tmp_path / "approved.png"
     out.write_bytes(b"original")
@@ -54,6 +55,6 @@ def test_image_save_error_keeps_approved_file(tmp_path, monkeypatch):
 
     monkeypatch.setattr(Image.Image, "save", interrupt)
     with pytest.raises(OSError, match="disk full"):
-        writer.export_png(None, out, time=0, size=(16, 16), background="transparent")
+        writer.export_png(Project(), out, time=0, size=(16, 16), background="transparent")
     assert out.read_bytes() == b"original"
     assert list(tmp_path.iterdir()) == [out]

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from functools import lru_cache
 from pathlib import Path
 
@@ -39,6 +40,26 @@ def _sample_cached(name: str, width: int, height: int) -> Image.Image:
     return generate_sample(name, width, height).convert("RGBA")
 
 
+def background_source(
+    project: Project, override: str | Path | None = None, *, transparent: bool = False
+) -> str | Path | None:
+    """Prefer the project directory for declared assets and the caller's directory for overrides."""
+    if transparent and override in ("transparent", "none"):
+        override = None
+    value = override if override is not None else project.background
+    if value is None:
+        return None
+    text = str(value)
+    if text in ("transparent", "none") or text.startswith(("color:", "sample:")) or text in list_samples():
+        return text
+    path = Path(value)
+    if not path.is_absolute() and project.base_dir is not None:
+        relative = project.base_dir / path
+        if (override is None and relative.is_file()) or not path.is_file():
+            return relative
+    return path
+
+
 def resolve_background(
     project: Project,
     size: tuple[int, int],
@@ -46,17 +67,13 @@ def resolve_background(
     transparent: bool = False,
 ) -> Image.Image | None:
     """Return the RGBA background at ``size`` or ``None`` for a transparent canvas."""
-    source: str | Path | Image.Image | None = override if override is not None else project.background
-    if isinstance(source, Image.Image):
-        return cover_fit(source, size)
+    if isinstance(override, Image.Image):
+        return cover_fit(override, size)
+    source = background_source(project, override, transparent=transparent)
     if source is None:
-        if transparent:
-            return None
         if project.background_color:
             return Image.new("RGBA", size, (*parse_color(project.background_color), 255))
-        if override is None and project.background is None and transparent:
-            return None
-        return None if transparent else None
+        return None
     text = str(source)
     if text in ("transparent", "none"):
         return None
@@ -66,12 +83,13 @@ def resolve_background(
     if key in list_samples():
         return _sample_cached(key, size[0], size[1]).copy()
     path = Path(text)
-    if not path.is_file() and project.base_dir is not None:
-        path = project.base_dir / text
     if not path.is_file():
         raise ProjectError(f"Background not found: {text}")
     with Image.open(path) as im:
-        return cover_fit(im, size)
+        reference = ImageOps.exif_transpose(im)
+        fitted = cover_fit(reference, size)
+        fitted.info.clear()
+        return fitted
 
 
 def _convert_units(project: Project, callouts: list[Callout], w: int, h: int) -> list[Callout]:
@@ -115,13 +133,18 @@ def render_overlay(
     background: Image.Image | None = None,
     supersample: int = 2,
     theme: str | None = None,
+    *,
+    bake_effects: bool = False,
 ) -> tuple[Image.Image, Image.Image]:
     """Render callouts at time ``t``.
 
     Returns ``(base, overlay)`` at output resolution ``size``: ``base`` is the background with
     destructive effects (pixelation, blur, spotlight dimming) applied, ``overlay`` is the
-    transparent annotation layer.
+    transparent annotation layer. With bake_effects, the latter also includes active
+    blur and pixelation patches underneath the annotations.
     """
+    if not math.isfinite(t) or t < 0:
+        raise ProjectError("Frame time must be finite and nonnegative")
     out_w, out_h = size or (project.width, project.height)
     ss = max(1, int(supersample))
     w, h = out_w * ss, out_h * ss
@@ -134,6 +157,7 @@ def render_overlay(
             base = base.resize((w, h), Image.Resampling.LANCZOS)
         source = base.copy()
     overlay = new_layer((w, h))
+    effects = None
     project_theme = get_theme(theme or project.theme)
     callouts = _convert_units(project, project.callouts, w, h)
     ctx = Ctx(width=w, height=h, ss=ss, source=source, theme=project_theme, time=t)
@@ -144,7 +168,11 @@ def render_overlay(
             continue
         ctx.theme = theme_with_accent(get_theme(callout.theme or project_theme.name), callout.accent)
         if callout.type == "redact":
-            render_redact(base, overlay, ctx, callout, tm)
+            if bake_effects and effects is None and callout.get("mode") in ("blur", "pixelate"):
+                effects = new_layer((w, h))
+            render_redact(
+                base, overlay, ctx, callout, tm, effects=effects, has_background=background is not None
+            )
         elif callout.type == "box":
             # spotlight dimming must darken the base, so render box into a temp layer over base
             RENDERERS["box"](overlay, ctx, callout, tm)
@@ -154,7 +182,33 @@ def render_overlay(
     if ss != 1:
         base = base.resize((out_w, out_h), Image.Resampling.LANCZOS)
         overlay = overlay.resize((out_w, out_h), Image.Resampling.LANCZOS)
+    if effects is not None:
+        if ss != 1:
+            # Average subpixel coverage without extending a filter beyond its footprint.
+            effects = effects.resize((out_w, out_h), Image.Resampling.BOX)
+        effects.alpha_composite(overlay)
+        overlay = effects
     return base, overlay
+
+
+def _compose_frame(
+    project: Project,
+    t: float,
+    size: tuple[int, int],
+    bg: Image.Image | None,
+    transparent: bool,
+    supersample: int,
+    theme: str | None,
+) -> Image.Image:
+    """Compose an already resolved background for previews, stills and animations."""
+    base, overlay = render_overlay(project, t, size, bg, supersample, theme, bake_effects=transparent)
+    if transparent or bg is None:
+        # PNG stores RGB even at zero opacity. Omit invisible source colors.
+        clear = overlay.getchannel("A").point([255] + [0] * 255)
+        overlay.paste((0, 0, 0, 0), mask=clear)
+        return overlay
+    base.alpha_composite(overlay)
+    return base
 
 
 def render_frame(
@@ -168,11 +222,7 @@ def render_frame(
 ) -> Image.Image:
     out_size = size or (project.width, project.height)
     bg = resolve_background(project, out_size, background, transparent=transparent)
-    base, overlay = render_overlay(project, t, out_size, bg, supersample, theme)
-    if bg is None:
-        return overlay
-    base.alpha_composite(overlay)
-    return base
+    return _compose_frame(project, t, out_size, bg, transparent, supersample, theme)
 
 
 def iter_frame_times(project: Project, fps: int | None = None) -> list[float]:

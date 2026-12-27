@@ -41,7 +41,7 @@ from callouts.geometry import (
     polyline_prefix,
     rounded_corner_polyline,
 )
-from callouts.project import Callout
+from callouts.project import Callout, ProjectError
 from callouts.themes import Theme
 
 
@@ -790,7 +790,16 @@ def polyline_slice_safe(points: list[Point], a: float, b: float) -> list[Point]:
 # --------------------------------------------------------------------------- redact
 
 
-def render_redact(base: Image.Image, layer: Image.Image, ctx: Ctx, callout: Callout, tm: Timing) -> None:
+def render_redact(
+    base: Image.Image,
+    layer: Image.Image,
+    ctx: Ctx,
+    callout: Callout,
+    tm: Timing,
+    *,
+    effects: Image.Image | None = None,
+    has_background: bool = True,
+) -> None:
     """Redaction modifies the base image (pixelate/blur) and draws bars on the overlay."""
     theme = ctx.theme
     u = ctx.unit
@@ -817,6 +826,8 @@ def render_redact(base: Image.Image, layer: Image.Image, ctx: Ctx, callout: Call
         return
 
     if mode in ("pixelate", "blur"):
+        if not has_background:
+            raise ProjectError("Blur and pixelation need a background reference")
         region = base.crop((x0, y0, cur_x1, y1))
         rw, rh = region.size
         if mode == "pixelate":
@@ -824,8 +835,13 @@ def render_redact(base: Image.Image, layer: Image.Image, ctx: Ctx, callout: Call
             small = region.resize((max(1, rw // block), max(1, rh // block)), Image.Resampling.BOX)
             processed = small.resize((rw, rh), Image.Resampling.NEAREST)
         else:
-            processed = region.filter(ImageFilter.GaussianBlur(max(2.0, h * 0.22 * strength)))
+            # Premultiply so colors from transparent input pixels cannot enter the blur.
+            radius = max(2.0, h * 0.22 * strength)
+            processed = region.convert("RGBa").filter(ImageFilter.GaussianBlur(radius)).convert("RGBA")
         base.paste(processed, (x0, y0))
+        if effects is not None:
+            # Copy only the pixels actually filtered at this point in the animation.
+            effects.paste(processed, (x0, y0))
         d = ImageDraw.Draw(layer)
         if theme.name in ("forensic-hud", "minimal-white"):
             d.rectangle((x0, y0, cur_x1, y1), outline=with_alpha(theme.accent, 0.8 * fade), width=max(1, int(2 * u)))

@@ -72,6 +72,28 @@ Coordinates are normalized (0–1) by default; set `"units": "px"` to use pixels
 
 `background` accepts an image or video path, `sample:<name>`, `color:#rrggbb` or `transparent`.
 
+### Transparent effects
+
+Place a source image or video in `background` when using a loupe, blur or
+pixelation. Use `--transparent` for a PNG overlay or choose WebM for an
+animation. A running blur or pixelation needs a reference image. A missing
+reference stops the export so you can correct the project.
+
+Only the active, filtered part of a rectangle is included in an overlay.
+Outside that area, a transparent PNG stores zero for all four channels
+unless another visible annotation covers the pixel. The `intro`, `outro`
+and `reveal` settings control the visible region. Custom timing survives
+a project round trip. Studio preview and export use the same reference.
+VP9 uses lossless encoding after conversion to 8-bit 4:2:0 to keep the
+alpha edges clear. Files can grow, and a decoded partial alpha value may
+differ by one level. For alpha playback use a compatible decoder such as
+FFmpeg's `libvpx-vp9`.
+
+Treat these effects as presentation tools. A blur can leave details
+recognizable, a loupe intentionally copies part of the reference, and
+a timed mask can reveal the source during transitions. Remove sensitive
+material from the source itself before sharing a project or video.
+
 ## Library
 
 ```python
@@ -101,6 +123,14 @@ MIT © proofgauge
 
 For annotation stills and animations, choose a regular file in a writable directory with enough room for a new copy. The exporter prepares the replacement beside the destination. It only replaces the previous file after a successful write and a nonempty result. Symlinks and directory destinations are rejected for these file outputs. A nonempty file can still contain invalid media.
 
+Use separate paths for the recipe, reference and output. The CLI and
+exports from a project opened with `load_project` reject a destination that
+points to the loaded recipe or a background file, including hard links.
+A relative reference in the recipe is looked up beside that file first.
+An explicit command-line override is looked up in the current directory
+first. Photos are oriented before fitting. Camera metadata is omitted
+from the rendered copy.
+
 Sequence directories used to assemble an animation remain separate from the final file.
 
 Covered entry points include `export_png`, `export_animation`. Run `python -m pytest -q tests/test_output_commit.py` to exercise interrupted and successful writes.
@@ -112,6 +142,25 @@ Partial frames and FFmpeg decode errors now stop export so a damaged clip
 cannot silently become a freeze frame. The decoder reads only the requested
 number of frames. Closing an unfinished frame iterator stops its FFmpeg process.
 
+A PNG from a video selects the frame at the requested time. For example,
+1.16 seconds at 25 fps selects frame 29, counting from zero. Seeking to a
+late frame still takes time because the decoder reads from the beginning.
+The exporter retains just the latest frame while checking for late decoder
+errors. On Linux, selecting frame 239 of a 960×540 video reduced peak
+Python process RSS from about 515 MiB to 47 MiB in a local comparison.
+Both the opaque and transparent PNGs retained their decoded pixels.
+
+Run `python -m pytest -q tests/test_transparent_effects.py` to check timing,
+alpha coverage, uploads and input protection. Video checks need FFmpeg.
+
+### Studio uploads
+
+Each running Studio keeps its own upload references in memory until you
+close it. Switching presets returns to the selected preset's background.
+A delayed response from the previous image cannot override that choice.
+Re-select local images after restarting Studio. The JSON editor does not
+embed uploaded files.
+
 ### Small screens
 
 The Studio adapts its controls and preview to narrow windows. Resizing the page leaves the export dimensions unchanged.
@@ -119,8 +168,11 @@ The Studio adapts its controls and preview to narrow windows. Resizing the page 
 To check the layout locally, start `callouts studio` on the loopback address.
 With Node.js, Playwright and Chromium installed, run the command below in a
 second terminal. Set `STUDIO_URL` to the local URL printed by Studio.
-The test checks the actual page at eight widths from 320 to 1280 pixels.
-Playwright is only needed for this test.
+The test checks the actual page at eight widths from 320 to 1280 pixels,
+uploads a synthetic image, changes presets during a pending request and
+checks a downloaded PNG. Set `STUDIO_BROWSER` to `firefox` or `webkit`
+to run it with another installed engine. Playwright is only needed for
+this test.
 
 ```sh
 node tests/check-studio.cjs "$STUDIO_URL"

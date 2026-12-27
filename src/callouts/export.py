@@ -2,17 +2,19 @@
 
 from __future__ import annotations
 
+import math
 import shutil
 import subprocess
 import tempfile
+from collections import deque
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
-from PIL import Image, ImageDraw
+from PIL import Image
 
 from callouts._output import staged_output
 from callouts.project import Project, ProjectError
-from callouts.render import iter_frame_times, render_frame, render_overlay, resolve_background
+from callouts.render import _compose_frame, background_source, iter_frame_times, render_frame, resolve_background
 from callouts.video import VideoError, is_video, iter_video_frames
 
 FORMATS = ("png", "gif", "webm", "mp4")
@@ -52,54 +54,41 @@ def iter_composited_frames(
     fps: int | None = None,
 ) -> Iterator[Image.Image]:
     times = iter_frame_times(project, fps)
-    bg_source = background if background is not None else project.background
+    bg_source = background_source(project, background, transparent=transparent)
     if is_video(bg_source):
         frames = iter_video_frames(str(bg_source), size, fps or project.fps, len(times))
         for t, bg in zip(times, frames, strict=True):
-            base, overlay = render_overlay(project, t, size, bg, supersample, theme)
-            if transparent:
-                yield _bake(project, base, overlay, bg)
-                continue
-            base.alpha_composite(overlay)
-            yield base
+            yield _compose_frame(project, t, size, bg, transparent, supersample, theme)
         return
-    if transparent:
-        effect_bg = resolve_background(project, size, background, transparent=False)
-        for t in times:
-            if effect_bg is None:
-                _, overlay = render_overlay(project, t, size, None, supersample, theme)
-                yield overlay
-                continue
-            base, overlay = render_overlay(project, t, size, effect_bg, supersample, theme)
-            yield _bake(project, base, overlay, effect_bg)
-        return
-    bg = resolve_background(project, size, background, transparent=False)
+    bg = resolve_background(project, size, background, transparent=transparent)
     for t in times:
-        base, overlay = render_overlay(project, t, size, bg, supersample, theme)
-        if bg is None:
-            yield overlay
-            continue
-        base.alpha_composite(overlay)
-        yield base
+        yield _compose_frame(project, t, size, bg, transparent, supersample, theme)
 
 
-def _bake(project: Project, base: Image.Image, overlay: Image.Image, bg: Image.Image) -> Image.Image:
-    """Copy pixelate/blur redaction rectangles from the processed base onto the transparent overlay."""
-    rects = [c for c in project.callouts if c.type == "redact" and c.get("mode", "bar") in ("pixelate", "blur")]
-    if not rects:
-        return overlay
-    from callouts.render import _convert_units
+def _video_still(path: str | Path, size: tuple[int, int], fps: int, t: float) -> Image.Image:
+    # Exact frame boundaries such as 1.16 s at 25 fps can land one ULP below an integer.
+    frame_at = math.nextafter(t * fps, math.inf)
+    if not math.isfinite(frame_at):
+        raise ProjectError("Background frame time is out of range")
+    count = int(frame_at) + 1
+    # Exhaust the decoder to surface late errors without retaining the full prefix.
+    last = deque(iter_video_frames(path, size, fps, count), maxlen=1)
+    if not last:
+        raise VideoError("The video background has no frames")
+    return last[0]
 
-    w, h = base.size
-    mask = Image.new("L", base.size, 0)
-    md = ImageDraw.Draw(mask)
-    for c in _convert_units(project, rects, w, h):
-        x, y, rw, rh = c.get("rect")
-        md.rectangle((x - 1, y - 1, x + rw + 1, y + rh + 1), fill=255)
-    patch = base.convert("RGBA")
-    patch.putalpha(mask)
-    patch.alpha_composite(overlay)
-    return patch
+
+def _check_output(project: Project, output: str | Path, background: str | Path | None) -> Path:
+    """Protect the loaded recipe and original and selected backgrounds, including aliases."""
+    destination = Path(output)
+    if destination.is_file():
+        inputs = [project.source_path, background_source(project)]
+        if background is not None:
+            inputs.append(background_source(project, background))
+        for source in inputs:
+            if isinstance(source, Path) and source.is_file() and destination.samefile(source):
+                raise ExportError(f"Choose an output different from the project and its inputs: {destination}")
+    return destination
 
 
 def export_png(
@@ -112,33 +101,17 @@ def export_png(
     supersample: int = 2,
     theme: str | None = None,
 ) -> Path:
-    final = Path(output)
+    final = _check_output(project, output, background)
     with staged_output(final) as out:
         t = project.duration * 0.75 if time is None else time
+        if not math.isfinite(t) or t < 0:
+            raise ProjectError("PNG time must be finite and nonnegative")
         out_size = size or (project.width, project.height)
-        bg_source = background if background is not None else project.background
-        if is_video(bg_source) and not transparent:
-            index = max(1, int(t * project.fps) + 1)
-            bg = list(iter_video_frames(str(bg_source), out_size, project.fps, index))[-1]
-            base, overlay = render_overlay(project, t, out_size, bg, supersample, theme)
-            base.alpha_composite(overlay)
-            frame = base
-        elif transparent:
-            effect_ref = background if background not in (None, "transparent", "none") else project.background
-            effect_bg = None
-            if effect_ref not in (None, "transparent", "none"):
-                if is_video(effect_ref):
-                    index = max(1, int(t * project.fps) + 1)
-                    effect_bg = list(iter_video_frames(str(effect_ref), out_size, project.fps, index))[-1]
-                else:
-                    effect_bg = resolve_background(project, out_size, effect_ref)
-            if effect_bg is None:
-                frame = render_frame(project, t, out_size, "transparent", True, supersample, theme)
-            else:
-                base, overlay = render_overlay(project, t, out_size, effect_bg, supersample, theme)
-                frame = _bake(project, base, overlay, effect_bg)
-        else:
-            frame = render_frame(project, t, out_size, background, transparent, supersample, theme)
+        source = background_source(project, background, transparent=transparent)
+        reference: str | Path | Image.Image | None = source
+        if source is not None and is_video(source):
+            reference = _video_still(source, out_size, project.fps, t)
+        frame = render_frame(project, t, out_size, reference, transparent, supersample, theme)
         frame.save(out, format="PNG")
         return final
 
@@ -163,8 +136,8 @@ def export_animation(
     fps: int | None = None,
     progress: Callable[[int, int], None] | None = None,
 ) -> Path:
+    final = _check_output(project, output, background)
     ffmpeg = require_ffmpeg()
-    final = Path(output)
     with staged_output(final) as out:
         out_size = size or (project.width, project.height)
         rate = fps or project.fps
@@ -235,10 +208,9 @@ def export_animation(
                         "libvpx-vp9",
                         "-pix_fmt",
                         "yuva420p",
-                        "-b:v",
-                        "0",
-                        "-crf",
-                        "24",
+                        # Preserve the alpha plane even along moving, non-block-aligned edges.
+                        "-lossless",
+                        "1",
                         "-auto-alt-ref",
                         "0",
                         "-metadata:s:v:0",
